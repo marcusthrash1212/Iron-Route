@@ -746,10 +746,10 @@ async function importData(text){
 /* ================= progression ================= */
 /* Flat 5 lb rule, applied only when a suggestion CHANGES the weight:
    progression goes to the next multiple of 5 above the working weight;
-   missed-rep "lower" and deload round down; a planned weight rounds to the
+   missed-rep "lower" and deload round down; warm-up ramp sets round to the
    nearest 5. Staying at a weight keeps it exactly as logged (137.5 stays
-   137.5), and logged weights are always shown as entered. */
-const near5=w=>Math.round(w/5)*5;
+   137.5). Anything the user typed (logged sets, imported data, a weight in
+   a saved workout's plan) is always shown as entered. */
 const down5=w=>Math.floor(w/5+1e-9)*5;
 const up5=w=>down5(w)+5;
 function historyFor(name,limit){
@@ -759,7 +759,7 @@ function historyFor(name,limit){
 function suggest(e){
   // Previous sessions only: today's ticked sets aren't "last time".
   const h=historyFor(e.n,2).filter(x=>x.d!==curKey()).slice(0,1);
-  if(!h.length)return{txt:near5(+e.w)>0?`Planned: ${near5(+e.w)} lb × ${e.r}. Adjust if it feels off, and log it.`:'First time — pick a weight you could do two more reps with, and log it.',cls:''};
+  if(!h.length)return{txt:+e.w>0?`Planned: ${e.w} lb × ${e.r}. Adjust if it feels off, and log it.`:'First time — pick a weight you could do two more reps with, and log it.',cls:''};
   /* A missed-rep adjustment last session is this session's starting point. */
   const a=(SESS[h[0].d]||{}).adj&&SESS[h[0].d].adj[e.n];
   if(a&&!blockInfo().deload)return{txt:a.choice==='lower'
@@ -794,7 +794,7 @@ function vToday(){
       <div class="idx">${j+1}</div>
       ${tpo?`<input class="tpin" value="${h(st.tp!==undefined?st.tp:(e.tempo||''))}" placeholder="none" autocapitalize="characters"
         aria-label="Tempo for set ${j+1}" oninput="IR.setTempo('${esc(e.n)}',${j},this)">`:''}
-      <input class="${st.done?'done':''}" inputmode="decimal" placeholder="${near5(+e.w)>0?near5(+e.w)+' lb':'lb'}" value="${st.w}" oninput="IR.setVal('${esc(e.n)}',${j},'w',this.value)">
+      <input class="${st.done?'done':''}" inputmode="decimal" placeholder="${+e.w>0?e.w+' lb':'lb'}" value="${st.w}" oninput="IR.setVal('${esc(e.n)}',${j},'w',this.value)">
       <input class="${st.done?'done':''}" inputmode="numeric" placeholder="reps" value="${st.r}" oninput="IR.setVal('${esc(e.n)}',${j},'r',this.value)">
       <button class="tick ${st.done?'on':''}" onclick="IR.toggle('${esc(e.n)}',${j},${e.rest||0})" aria-label="Complete set ${j+1}">✓</button>
     </div>`).join('');
