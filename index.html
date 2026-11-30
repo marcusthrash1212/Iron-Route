@@ -487,12 +487,15 @@ function computeTargets(p){
 function blockInfo(){
   const wks=Math.max(0,Math.floor((new Date()-new Date(P.start+'T00:00:00'))/6048e5));
   const pos=wks%7;                       // 7-week cycle: 3 blocks of 2 + deload
-  if(pos===6)return{week:7,label:'Deload week',pct:-40,deload:true,
-    msg:'Cut every working weight by 40% and stop two reps short. This is what makes the next block possible.'};
-  const block=Math.floor(pos/2)+1, pct=[0,5,10][block-1];
-  return{week:pos+1,block,pct,deload:false,
+  /* The banner describes intent only. Load comes from double progression
+     (suggest()); the only automatic cut is the deload week's. */
+  if(pos===6)return{week:7,label:'Deload week',deload:true,
+    msg:'Deload. Go lighter and leave reps in the tank. This is what makes the next block possible. Each exercise shows its deload weight.'};
+  const block=Math.floor(pos/2)+1;
+  return{week:pos+1,block,deload:false,
     msg:block===1?'Baseline block. Find your working weights and log them honestly.'
-      :`Block ${block}. Add about ${pct}% to the weights you used in block 1.`};
+      :block===2?'Build block. Fill out your rep ranges; when you top them out, the weight goes up. Each exercise shows its target.'
+      :'Push block. Keep earning the next weight the same way before the deload. Each exercise shows its target.'};
 }
 
 /* ================= session timer ================= */
@@ -741,9 +744,11 @@ async function importData(text){
 }
 
 /* ================= progression ================= */
-/* Flat 5 lb rule: every weight the app suggests is a multiple of 5.
-   Progression goes to the next multiple of 5 above the working weight;
-   missed-rep and deload round down; anything else rounds to the nearest. */
+/* Flat 5 lb rule, applied only when a suggestion CHANGES the weight:
+   progression goes to the next multiple of 5 above the working weight;
+   missed-rep "lower" and deload round down; a planned weight rounds to the
+   nearest 5. Staying at a weight keeps it exactly as logged (137.5 stays
+   137.5), and logged weights are always shown as entered. */
 const near5=w=>Math.round(w/5)*5;
 const down5=w=>Math.floor(w/5+1e-9)*5;
 const up5=w=>down5(w)+5;
@@ -759,7 +764,7 @@ function suggest(e){
   const a=(SESS[h[0].d]||{}).adj&&SESS[h[0].d].adj[e.n];
   if(a&&!blockInfo().deload)return{txt:a.choice==='lower'
     ?`Start at ${down5(a.w)} lb × ${a.lo} — last time's adjusted weight.`
-    :`Start at ${down5(+a.w)>0?down5(a.w)+' lb':'the same weight'}, aim for ${a.lo}–${a.hi} reps — last time's adjusted target.`,cls:''};
+    :`Start at ${+a.w>0?a.w+' lb':'the same weight'}, aim for ${a.lo}–${a.hi} reps — last time's adjusted target.`,cls:''};
   const sets=h[0].sets.filter(s=>+s.w>0);
   if(!sets.length)return{txt:'No weight logged last time. Enter one today so the app can progress you.',cls:''};
   const top=sets.reduce((a,b)=>+b.w>+a.w?b:a);
@@ -767,7 +772,7 @@ function suggest(e){
   if(b.deload)return{txt:`Deload: use ${Math.max(5,down5(+top.w*.6))} lb and stop two reps short.`,cls:'dl'};
   const allTop=sets.every(s=>+s.r>=(e.hi||99));
   if(allTop)return{txt:`You hit the top of the range everywhere last time. Go to ${up5(+top.w)} lb × ${e.lo}.`,cls:'up'};
-  return{txt:`Stay at ${Math.max(5,near5(+top.w))} lb and add one rep per set (last time: ${top.r} reps).`,cls:''};
+  return{txt:`Stay at ${top.w} lb and add one rep per set (last time: ${top.r} reps).`,cls:''};
 }
 
 /* ================= today ================= */
@@ -890,7 +895,7 @@ function vWarm(list,k){
     const c=list.find(e=>isCompound(findEx(e.n)));
     if(c){
       const w=workingWeight(c,k);
-      items.push([`Ramp-up: ${c.n}`,w?`${r5(w*.5)} lb × 8, then ${r5(w*.75)} lb × 3 (working weight ${r5(w)} lb)`
+      items.push([`Ramp-up: ${c.n}`,w?`${r5(w*.5)} lb × 8, then ${r5(w*.75)} lb × 3 (working weight ${w} lb)`
         :'50% × 8, then 75% × 3 of your working weight']);
     }
   }
@@ -967,7 +972,7 @@ function missPlan(e,row){
   const x=findEx(e.n),eq=eqOf(x),w=+row.w,r=+row.r,adj=(sessRec()||{}).adj?.[e.n];
   const target=adj?adj.lo:+e.lo;
   if(eq==='Cardio machine'||!target||!(r>=1)||r>=target)return null;
-  const miss=target-r,keep={w:down5(w),lo:r,hi:r+2};
+  const miss=target-r,keep={w,lo:r,hi:r+2};
   let lower=null;
   if(w>0&&eq!=='Bodyweight'){
     /* Barbell never goes below the empty bar. */
@@ -991,7 +996,7 @@ function vMissSheet(){
     <h3 style="font-size:17px;margin:6px 0 10px">Would you like to lower the weight for more reps, or lower the reps and keep the same weight?</h3>
     <div class="lockpick">
       ${p.lower?opt('lower',`Lower the weight → ${p.lower.w} lb × ${p.target}`,`From your ${p.w} × ${p.r}, rounded down to the nearest 5 lb.${p.lower.plates?' Load: '+p.lower.plates+'.':''}`):''}
-      ${opt('keep',`Keep ${p.keep.w?p.keep.w+' lb':'it'} → aim for ${p.keep.lo}–${p.keep.hi} reps`,p.keep.w&&p.keep.w!==p.w?`Your ${p.w} rounded down to the nearest 5 lb, a target you can hit today.`:`Same weight, a target you can hit today.`)}
+      ${opt('keep',`Keep ${p.keep.w?p.keep.w+' lb':'it'} → aim for ${p.keep.lo}–${p.keep.hi} reps`,`Same weight, a target you can hit today.`)}
     </div>
     <p class="muted" style="font-size:12.5px;margin-top:10px">Applies to your remaining sets of this exercise today and becomes your starting point next time.</p>
     <button class="btn ghost" style="margin-top:10px" onclick="IR.missClose()">Not now</button></div>`;
@@ -1013,7 +1018,7 @@ async function missChoose(choice){
 function missClose(){missAsk=null;drawSheet();}
 /* Target line for an exercise adjusted today. */
 function adjText(a,name){
-  const w=down5(+a.w||0),pl=eqOf(findEx(name))==='Barbell'&&a.choice==='lower'?` (${plateMath(w)})`:'';
+  const w=a.choice==='lower'?down5(+a.w||0):a.w,pl=eqOf(findEx(name))==='Barbell'&&a.choice==='lower'?` (${plateMath(w)})`:'';
   return a.choice==='lower'?`Adjusted today: ${w} lb × ${a.lo}${pl}. You got ${a.from.w} × ${a.from.r}.`
     :`Adjusted today: ${w?w+' lb, ':''}aim for ${a.lo}–${a.hi} reps. You got ${a.from.r} of ${a.from.target}.`;
 }
