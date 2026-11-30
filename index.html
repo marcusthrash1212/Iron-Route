@@ -414,7 +414,7 @@ const SEED_USUALS=[
 /* CUSTOM = saved foods (stored as ir:savedFoods). EXS = custom exercises (Phase 2). */
 /* XTRA = exercises added to one day's session only, keyed by date. */
 let P=null,PLAN=null,LOGS={},BODY=[],FUEL={},CUSTOM=[],SESS={},EXS=[],XTRA={},TPL=[],SETTINGS={},META={},XP=null,
-    tab='today',restT=null,restLeft=0,sessT=null,editDay=null,pickFor=null,
+    tab='today',restT=null,REST=null,sessT=null,editDay=null,pickFor=null,
     fq='',verdict=null,vbusy=false;
 /* Dates are the phone's local calendar day (v2 used UTC, which flipped to
    "tomorrow" around 7pm Central, mid-way through evening sessions). */
@@ -460,6 +460,7 @@ async function boot(){
   if(!P)tab='intake';else if(!PLAN){PLAN=seedPlan(P.preset||'recomp');await set('ir:plan',PLAN);}
   if(P&&PLAN&&P.pendingPreset&&!openSessKey())await applyPreset(P.pendingPreset);
   render();tickSess();setInterval(tickSess,1000);
+  await restoreRest();
   askPersist();
 }
 /* An open session older than the resume window was abandoned (app closed and
@@ -531,10 +532,14 @@ function tickSess(){
 
 /* ================= audio ================= */
 let AC=null;
+/* Phones only let audio start from a tap. Called when a rest starts (a tap),
+   so the ding can play when the timer ends. */
+function primeAudio(){
+  try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume();}catch(e){}
+}
 function ding(){
   try{
-    AC=AC||new(window.AudioContext||window.webkitAudioContext)();
-    if(AC.state==='suspended')AC.resume();
+    primeAudio();
     [0,.18,.36].forEach((t,i)=>{
       const o=AC.createOscillator(),g=AC.createGain();
       o.connect(g);g.connect(AC.destination);
@@ -556,7 +561,7 @@ function render(){
   document.getElementById('topsub').textContent=P?`${P.name||'Lifter'} · ${PRESETS[P.preset].label}`:'Set up your plan';
   document.getElementById('view').innerHTML=
     ({intake:vIntake,today:vToday,plan:vPlan,edit:vEdit,pick:vPick,newex:vNewEx,tpl:vTpl,body:vBody,fuel:vFuel,progress:vProgress}[tab])();
-  tickSess();
+  tickSess();syncWake();
 }
 function go(t){tab=t;render();window.scrollTo(0,0);}
 
@@ -923,7 +928,7 @@ async function setVal(name,i,f,val){
   const k=curKey(),row=setRows(k,name)[i];
   row[f]=val;row.t=Date.now();
   await set('ir:logs',LOGS);
-  if(await ensureSess()){const el=document.getElementById('sessbtns');if(el)el.innerHTML=sessBtns(curDow());tickSess();}
+  if(await ensureSess()){const el=document.getElementById('sessbtns');if(el)el.innerHTML=sessBtns(curDow());tickSess();syncWake();}
 }
 /* Per-set tempo: starts as the exercise's tempo; clearing it means no tempo for that set. */
 const tpOpen=new Set();
@@ -1022,17 +1027,106 @@ function adjText(a,name){
   return a.choice==='lower'?`Adjusted today: ${w} lb × ${a.lo}${pl}. You got ${a.from.w} × ${a.from.r}.`
     :`Adjusted today: ${w?w+' lb, ':''}aim for ${a.lo}–${a.hi} reps. You got ${a.from.r} of ${a.from.target}.`;
 }
-/* ================= rest timer ================= */
-function startRest(sec){
-  restLeft=sec;document.getElementById('timer').classList.add('on');drawT();
-  clearInterval(restT);
-  restT=setInterval(()=>{restLeft--;drawT();if(restLeft<=0){clearInterval(restT);
-    document.getElementById('timer').classList.remove('on');ding();}},1000);
+/* ================= rest timer (Phase 4) =================
+   The timer stores when the rest ENDS (REST.end, a timestamp) and redraws
+   from the clock, so it stays right after the app is backgrounded, the
+   screen sleeps or the page reloads (it's saved as ir:rest).
+   On screen at the end: ding + vibrate. Off screen: restAlert (below)
+   shows a notification. Known limit: a web app can't guarantee the alert
+   with the phone locked or the app fully closed; the Play Store build
+   swaps restAlert for native notifications without UI changes. */
+const REST_KEY='ir:rest';
+async function startRest(sec){
+  primeAudio();
+  REST={end:Date.now()+sec*1000};await set(REST_KEY,REST);
+  runRest();askAlerts();
 }
-function drawT(){const m=Math.floor(Math.max(0,restLeft)/60),s=Math.max(0,restLeft)%60;
-  document.getElementById('tdisp').textContent=m+':'+String(s).padStart(2,'0');}
-function addRest(n){restLeft+=n;drawT();}
-function stopRest(){clearInterval(restT);document.getElementById('timer').classList.remove('on');}
+function runRest(){
+  document.getElementById('timer').classList.add('on');
+  clearInterval(restT);restT=setInterval(tickRest,250);tickRest();
+  if(document.visibilityState==='hidden')restAlert.arm(REST.end);
+}
+function tickRest(){
+  if(!REST)return;
+  const left=REST.end-Date.now();
+  if(left<=0){
+    /* Ding only if we're on screen as it ends. Coming back to a rest that
+       ended while away (the notification already went) just clears it. */
+    const live=document.visibilityState==='visible'&&left>-2000;
+    endRest();if(live)ding();return;
+  }
+  drawT(Math.ceil(left/1000));
+}
+function drawT(sec){const m=Math.floor(sec/60),x=sec%60;
+  document.getElementById('tdisp').textContent=m+':'+String(x).padStart(2,'0');}
+async function addRest(n){
+  if(!REST)return;REST.end+=n*1000;await set(REST_KEY,REST);tickRest();
+}
+function endRest(){
+  clearInterval(restT);REST=null;set(REST_KEY,null);restAlert.disarm();
+  document.getElementById('timer').classList.remove('on');
+}
+function stopRest(){endRest();}
+/* After a reload: pick a running rest back up, or drop one that already ended. */
+async function restoreRest(){
+  const r=await get(REST_KEY,null);
+  if(r&&r.end>Date.now()){REST=r;runRest();}else if(r)await set(REST_KEY,null);
+}
+
+/* ---- off-screen alert layer ----
+   The UI only ever calls restAlert.permission(), .ask(), .arm(endTs) and
+   .disarm(). It's armed only while the app is off screen and disarmed when
+   it comes back, so on screen there's just the ding. Swap the
+   implementation, not the callers. */
+const webAlerts={
+  permission(){return 'Notification' in window?Notification.permission:'unsupported';},
+  async ask(){return 'Notification' in window?Notification.requestPermission():'unsupported';},
+  arm(end){swPost({type:'rest-arm',end});},
+  disarm(){swPost({type:'rest-disarm'});}
+};
+function swPost(msg){
+  if(!('serviceWorker' in navigator))return;
+  navigator.serviceWorker.ready.then(r=>r.active&&r.active.postMessage(msg)).catch(()=>{});
+}
+/* Play Store build (Capacitor Local Notifications). Picked automatically
+   when the plugin is present. Untested until the app is wrapped. */
+function capAlerts(LN){
+  const ID=7001;
+  return{
+    permission(){return 'unknown';},
+    async ask(){const r=await LN.requestPermissions();return r.display==='granted'?'granted':'denied';},
+    arm(end){LN.schedule({notifications:[{id:ID,title:'Rest is up',body:'Next set.',
+      schedule:{at:new Date(end),allowWhileIdle:true}}]}).catch(()=>{});},
+    disarm(){LN.cancel({notifications:[{id:ID}]}).catch(()=>{});}
+  };
+}
+const CAP_LN=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.LocalNotifications;
+const restAlert=CAP_LN?capAlerts(CAP_LN):webAlerts;
+/* Asked once, on the first timer start (a tap, which phones require). */
+async function askAlerts(){
+  if(META.alertsAsked)return;
+  const st=restAlert.permission();if(st==='granted'||st==='unsupported')return;
+  META.alertsAsked=true;await set('ir:meta',META);
+  const r=await restAlert.ask();
+  if(r!=='granted')toast("Notifications are off. The timer still dings while the app is on screen.");
+}
+
+/* ---- screen wake lock: held while a session is open ---- */
+let wake=null,wakeBusy=false;
+async function syncWake(){
+  const want=!!openSessKey()&&document.visibilityState==='visible';
+  if(!('wakeLock' in navigator)||wakeBusy)return;
+  if(want&&!wake){
+    wakeBusy=true;
+    try{wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null;});}catch(e){wake=null;}
+    wakeBusy=false;
+  }else if(!want&&wake){const w=wake;wake=null;w.release().catch(()=>{});}
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'){if(REST)restAlert.arm(REST.end);}
+  else{restAlert.disarm();tickRest();}
+  syncWake();
+});
 
 /* ================= plan ================= */
 function vPlan(){
