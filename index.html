@@ -741,6 +741,12 @@ async function importData(text){
 }
 
 /* ================= progression ================= */
+/* Flat 5 lb rule: every weight the app suggests is a multiple of 5.
+   Progression goes to the next multiple of 5 above the working weight;
+   missed-rep and deload round down; anything else rounds to the nearest. */
+const near5=w=>Math.round(w/5)*5;
+const down5=w=>Math.floor(w/5+1e-9)*5;
+const up5=w=>down5(w)+5;
 function historyFor(name,limit){
   const days=Object.keys(LOGS).filter(d=>LOGS[d][name]&&LOGS[d][name].some(s=>s.done)).sort().reverse();
   return days.slice(0,limit||5).map(d=>({d,sets:LOGS[d][name].filter(s=>s.done)}));
@@ -748,23 +754,20 @@ function historyFor(name,limit){
 function suggest(e){
   // Previous sessions only: today's ticked sets aren't "last time".
   const h=historyFor(e.n,2).filter(x=>x.d!==curKey()).slice(0,1);
-  if(!h.length)return{txt:e.w?`Planned: ${e.w} lb × ${e.r}. Adjust if it feels off, and log it.`:'First time — pick a weight you could do two more reps with, and log it.',cls:''};
+  if(!h.length)return{txt:near5(+e.w)>0?`Planned: ${near5(+e.w)} lb × ${e.r}. Adjust if it feels off, and log it.`:'First time — pick a weight you could do two more reps with, and log it.',cls:''};
   /* A missed-rep adjustment last session is this session's starting point. */
   const a=(SESS[h[0].d]||{}).adj&&SESS[h[0].d].adj[e.n];
   if(a&&!blockInfo().deload)return{txt:a.choice==='lower'
-    ?`Start at ${a.w} lb × ${a.lo} — last time's adjusted weight.`
-    :`Start at ${a.w?a.w+' lb':'the same weight'}, aim for ${a.lo}–${a.hi} reps — last time's adjusted target.`,cls:''};
+    ?`Start at ${down5(a.w)} lb × ${a.lo} — last time's adjusted weight.`
+    :`Start at ${down5(+a.w)>0?down5(a.w)+' lb':'the same weight'}, aim for ${a.lo}–${a.hi} reps — last time's adjusted target.`,cls:''};
   const sets=h[0].sets.filter(s=>+s.w>0);
   if(!sets.length)return{txt:'No weight logged last time. Enter one today so the app can progress you.',cls:''};
   const top=sets.reduce((a,b)=>+b.w>+a.w?b:a);
   const b=blockInfo();
-  if(b.deload)return{txt:`Deload: use ${Math.round(+top.w*.6/5)*5} lb and stop two reps short.`,cls:'dl'};
+  if(b.deload)return{txt:`Deload: use ${Math.max(5,down5(+top.w*.6))} lb and stop two reps short.`,cls:'dl'};
   const allTop=sets.every(s=>+s.r>=(e.hi||99));
-  if(allTop){
-    const inc=(e.m&&(e.m.includes('quads')||e.m.includes('hams')||e.m.includes('glutes')))?10:5;
-    return{txt:`You hit the top of the range everywhere last time. Go to ${+top.w+inc} lb × ${e.lo}.`,cls:'up'};
-  }
-  return{txt:`Last: ${top.w} × ${top.r}. Same weight, add one rep per set.`,cls:''};
+  if(allTop)return{txt:`You hit the top of the range everywhere last time. Go to ${up5(+top.w)} lb × ${e.lo}.`,cls:'up'};
+  return{txt:`Stay at ${Math.max(5,near5(+top.w))} lb and add one rep per set (last time: ${top.r} reps).`,cls:''};
 }
 
 /* ================= today ================= */
@@ -786,7 +789,7 @@ function vToday(){
       <div class="idx">${j+1}</div>
       ${tpo?`<input class="tpin" value="${h(st.tp!==undefined?st.tp:(e.tempo||''))}" placeholder="none" autocapitalize="characters"
         aria-label="Tempo for set ${j+1}" oninput="IR.setTempo('${esc(e.n)}',${j},this)">`:''}
-      <input class="${st.done?'done':''}" inputmode="decimal" placeholder="${e.w?e.w+' lb':'lb'}" value="${st.w}" oninput="IR.setVal('${esc(e.n)}',${j},'w',this.value)">
+      <input class="${st.done?'done':''}" inputmode="decimal" placeholder="${near5(+e.w)>0?near5(+e.w)+' lb':'lb'}" value="${st.w}" oninput="IR.setVal('${esc(e.n)}',${j},'w',this.value)">
       <input class="${st.done?'done':''}" inputmode="numeric" placeholder="reps" value="${st.r}" oninput="IR.setVal('${esc(e.n)}',${j},'r',this.value)">
       <button class="tick ${st.done?'on':''}" onclick="IR.toggle('${esc(e.n)}',${j},${e.rest||0})" aria-label="Complete set ${j+1}">✓</button>
     </div>`).join('');
@@ -887,7 +890,7 @@ function vWarm(list,k){
     const c=list.find(e=>isCompound(findEx(e.n)));
     if(c){
       const w=workingWeight(c,k);
-      items.push([`Ramp-up: ${c.n}`,w?`${r5(w*.5)} lb × 8, then ${r5(w*.75)} lb × 3 (working weight ${w} lb)`
+      items.push([`Ramp-up: ${c.n}`,w?`${r5(w*.5)} lb × 8, then ${r5(w*.75)} lb × 3 (working weight ${r5(w)} lb)`
         :'50% × 8, then 75% × 3 of your working weight']);
     }
   }
@@ -937,12 +940,10 @@ async function toggle(name,i,rest){
 
 /* ================= missed-rep adjustment (Phase 3) =================
    A completed set below the bottom of its rep range asks: lower the weight
-   (Epley estimate, rounded DOWN to the equipment's step) or keep the weight
+   (Epley estimate, rounded DOWN to a multiple of 5 lb) or keep the weight
    and aim for the reps achieved up to +2. The choice is stored on the session
    (SESS[k].adj[name]), applies to the rest of today's sets, and is next
    session's starting point. Readiness rules (rough = fewer sets) are separate. */
-const STEPS_DEFAULT={machine:10,cable:5,bar:45,plate:2.5};
-const steps=()=>Object.assign({},STEPS_DEFAULT,SETTINGS.steps||{});
 /* Equipment for built-ins is inferred; custom exercises carry their own. */
 function eqOf(x){
   if(x.eq)return x.eq;
@@ -954,28 +955,23 @@ function eqOf(x){
   if(/Cable|Pushdown|Face Pull|Straight-Arm/.test(x.n))return 'Cable';
   return 'Other';
 }
-/* Rounds DOWN to a weight the equipment can actually make. */
-function roundDown(w,eq){
-  const s=steps();
-  if(eq==='Barbell'){const pair=2*s.plate;return w<=s.bar?s.bar:s.bar+Math.floor((w-s.bar)/pair+1e-9)*pair;}
-  const step=eq==='Machine'?s.machine:eq==='Cable'?s.cable:5;
-  return Math.max(step,Math.floor(w/step+1e-9)*step);
-}
 /* Plates per side for a barbell weight, biggest first. */
+const BAR=45;
 function plateMath(w){
-  const s=steps();let side=(w-s.bar)/2;if(side<=0)return `just the ${s.bar} lb bar`;
-  const out=[];[45,35,25,10,5,2.5,1.25].filter(p=>p>=s.plate).forEach(p=>{while(side>=p-1e-9){out.push(p);side-=p;}});
-  return `${s.bar} bar + ${out.join(', ')} per side`;
+  let side=(w-BAR)/2;if(side<=0)return `just the ${BAR} lb bar`;
+  const out=[];[45,35,25,10,5,2.5].forEach(p=>{while(side>=p-1e-9){out.push(p);side-=p;}});
+  return `${BAR} bar + ${out.join(', ')} per side`;
 }
 const epley=(w,r)=>w*(1+r/30);
 function missPlan(e,row){
   const x=findEx(e.n),eq=eqOf(x),w=+row.w,r=+row.r,adj=(sessRec()||{}).adj?.[e.n];
   const target=adj?adj.lo:+e.lo;
   if(eq==='Cardio machine'||!target||!(r>=1)||r>=target)return null;
-  const miss=target-r,keep={w,lo:r,hi:r+2};
+  const miss=target-r,keep={w:down5(w),lo:r,hi:r+2};
   let lower=null;
   if(w>0&&eq!=='Bodyweight'){
-    const nw=roundDown(epley(w,r)/(1+target/30),eq);
+    /* Barbell never goes below the empty bar. */
+    const nw=Math.max(eq==='Barbell'?BAR:5,down5(epley(w,r)/(1+target/30)));
     if(nw<w)lower={w:nw,lo:target,hi:adj?adj.hi:(+e.hi||target),plates:eq==='Barbell'?plateMath(nw):''};
   }
   return{eq,w,r,target,miss,lower,keep,def:lower&&miss>=3?'lower':'keep'};
@@ -994,8 +990,8 @@ function vMissSheet(){
     <div class="eyebrow">${h(name)} · ${p.w?p.w+' lb × ':''}${p.r} of ${p.target}</div>
     <h3 style="font-size:17px;margin:6px 0 10px">Would you like to lower the weight for more reps, or lower the reps and keep the same weight?</h3>
     <div class="lockpick">
-      ${p.lower?opt('lower',`Lower the weight → ${p.lower.w} lb × ${p.target}`,`From your ${p.w} × ${p.r}, rounded down to what the ${p.eq.toLowerCase()} can load.${p.lower.plates?' Load: '+p.lower.plates+'.':''}`):''}
-      ${opt('keep',`Keep ${p.w?p.w+' lb':'it'} → aim for ${p.keep.lo}–${p.keep.hi} reps`,`Same weight, a target you can hit today.`)}
+      ${p.lower?opt('lower',`Lower the weight → ${p.lower.w} lb × ${p.target}`,`From your ${p.w} × ${p.r}, rounded down to the nearest 5 lb.${p.lower.plates?' Load: '+p.lower.plates+'.':''}`):''}
+      ${opt('keep',`Keep ${p.keep.w?p.keep.w+' lb':'it'} → aim for ${p.keep.lo}–${p.keep.hi} reps`,p.keep.w&&p.keep.w!==p.w?`Your ${p.w} rounded down to the nearest 5 lb, a target you can hit today.`:`Same weight, a target you can hit today.`)}
     </div>
     <p class="muted" style="font-size:12.5px;margin-top:10px">Applies to your remaining sets of this exercise today and becomes your starting point next time.</p>
     <button class="btn ghost" style="margin-top:10px" onclick="IR.missClose()">Not now</button></div>`;
@@ -1017,16 +1013,10 @@ async function missChoose(choice){
 function missClose(){missAsk=null;drawSheet();}
 /* Target line for an exercise adjusted today. */
 function adjText(a,name){
-  const pl=eqOf(findEx(name))==='Barbell'&&a.choice==='lower'?` (${plateMath(a.w)})`:'';
-  return a.choice==='lower'?`Adjusted today: ${a.w} lb × ${a.lo}${pl}. You got ${a.from.w} × ${a.from.r}.`
-    :`Adjusted today: ${a.w?a.w+' lb, ':''}aim for ${a.lo}–${a.hi} reps. You got ${a.from.r} of ${a.from.target}.`;
+  const w=down5(+a.w||0),pl=eqOf(findEx(name))==='Barbell'&&a.choice==='lower'?` (${plateMath(w)})`:'';
+  return a.choice==='lower'?`Adjusted today: ${w} lb × ${a.lo}${pl}. You got ${a.from.w} × ${a.from.r}.`
+    :`Adjusted today: ${w?w+' lb, ':''}aim for ${a.lo}–${a.hi} reps. You got ${a.from.r} of ${a.from.target}.`;
 }
-/* "Your gym's weight steps" setting (Plan tab). */
-async function setStep(f,v){
-  const n=+v;if(!(n>0))return render();
-  SETTINGS.steps=Object.assign({},SETTINGS.steps||{},{[f]:n});await set('ir:settings',SETTINGS);
-}
-
 /* ================= rest timer ================= */
 function startRest(sec){
   restLeft=sec;document.getElementById('timer').classList.add('on');drawT();
@@ -1057,11 +1047,7 @@ function vPlan(){
     <div class="ready" style="margin-top:8px">${WARM_OPTS.map(o=>`<button class="${warmMode()===o[0]?'on':''}" onclick="IR.setWarm('${o[0]}')">${o[1]}</button>`).join('')}</div>
     <p class="muted" style="margin-top:8px;font-size:12.5px">Built from each day's muscles and shown above the first exercise. One tap skips it. Warm-up sets never count toward your weekly volume.</p>
   </div>
-  <div class="card"><div class="eyebrow">Your gym's weight steps</div>
-    <p class="muted" style="margin:4px 0 10px;font-size:12.5px">Used when a missed set suggests a lighter weight, so it's always one your equipment can load. Dumbbells go in 5 lb jumps.</p>
-    <div class="row2">${[['machine','Machine stack step'],['cable','Cable stack step'],['bar','Barbell weight'],['plate','Smallest plate']].map(([f,l])=>
-      `<div class="field"><label>${l} (lb)</label><input type="number" inputmode="decimal" value="${steps()[f]}" onchange="IR.setStep('${f}',this.value)"></div>`).join('')}</div>
-  </div>${vTplList()}`+[0,1,2,3,4,5,6].map(d=>{
+${vTplList()}`+[0,1,2,3,4,5,6].map(d=>{
     const p=PLAN[d];
     return `<div class="card" ${d===dow()?'style="border-color:var(--p-red);border-width:2px"':''}>
       <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1798,7 +1784,7 @@ boot();
 return{go,saveIntake,importFile,importText,xpShare,xpDownload,xpCopy,xpText,xpClose,setVal,toggle,addRest,stopRest,startSess,endSess,setReady,
  editDayGo,setDay,moveDay,setEx,moveEx,delEx,groupEx,pickGo,addEx,backToEdit,switchPreset,
  xSearch,newExGo,saveNewEx,rmExtra,tpToggle,setTempo,setTempoPlan,setWarm,warmMark,presetConfirm,presetCancel,cancelPending,
- tplNew,tplOpen,tplDup,tplSet,tplDelete,tplSlot,missChoose,missClose,setStep,
+ tplNew,tplOpen,tplDup,tplSet,tplDelete,tplSlot,missChoose,missClose,
  fSearch,fManual,logFood,delFood,newFood,uSearch,uMore,uDown,uUp,uHold,uTap,uSave,uCancel,uDelete,saveLogged,photoPick,photoClear,readDay,saveBody,exportAll};
 })();
 if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
