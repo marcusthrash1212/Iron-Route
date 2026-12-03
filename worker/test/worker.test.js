@@ -69,9 +69,10 @@ test("food text lookup sends the right request and maps the result", async () =>
   assert.deepEqual(await res.json(), { found: true, name: "Chicken biscuit (1)", calories: 450, protein: 18, portion: "One biscuit." });
   const c = calls[0];
   assert.match(c.url, /\/v1\/messages(\?|$)/);
-  assert.match(c.headers.get("anthropic-beta"), /server-side-fallback-2026-07-01/);
-  assert.equal(c.body.model, "claude-opus-5-5");
-  assert.equal(c.body.fallbacks, "default");
+  assert.equal(c.body.model, "claude-haiku-5-5");
+  assert.equal(c.body.fallbacks, undefined, "Haiku 5.5 has no server-side fallback");
+  assert.doesNotMatch(c.headers.get("anthropic-beta") || "", /server-side-fallback/);
+  assert.equal(c.body.temperature, undefined, "no sampling params on Haiku 5.5");
   assert.equal(c.body.output_config.effort, "low");
   assert.equal(c.body.output_config.format.type, "json_schema");
   assert.deepEqual(c.body.output_config.format.schema.required, ["found", "name", "calories", "protein", "portion"]);
@@ -92,6 +93,8 @@ test("photo lookup sends a base64 image block", async () => {
   const { client, calls } = fakeClient(() => msg(text(FOOD_OK)));
   const res = await handle(req("/v1/food-photo", { body: { image: "data:image/jpeg;base64,AAAA" } }), ENV, { client });
   assert.equal(res.status, 200);
+  assert.equal(calls[0].body.model, "claude-haiku-5-5");
+  assert.equal(calls[0].body.fallbacks, undefined);
   const img = calls[0].body.messages[0].content[0];
   assert.deepEqual(img, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AAAA" } });
   assert.match(calls[0].body.system, /nutrition label/);
@@ -114,6 +117,9 @@ test("coach builds history plus a data block and returns plain text", async () =
   assert.deepEqual(m.slice(0, 2).map((x) => x.role), ["user", "assistant"]);
   assert.match(m[2].content, /^<iron_route_data>\n\{"today":"2026-12-01"/);
   assert.match(m[2].content, /Why did my bench stall\?$/);
+  assert.equal(calls[0].body.model, "claude-opus-5-5");
+  assert.equal(calls[0].body.fallbacks, "default");
+  assert.match(calls[0].headers.get("anthropic-beta"), /server-side-fallback-2026-07-01/);
   assert.equal(calls[0].body.output_config.effort, "medium");
   assert.equal(calls[0].body.tools, undefined, "the coach has no tools");
   assert.match(calls[0].body.system, /cannot change anything/);

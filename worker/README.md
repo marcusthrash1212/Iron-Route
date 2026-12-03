@@ -103,16 +103,16 @@ The address and code are stored only on that phone. They're left out of **Copy a
 
 ## What it costs
 
-The server uses Claude Opus 5.5 ($4 per million input tokens and $20 per million output tokens). Rough costs per use:
+Food lookups use Claude Haiku 5.5, a fast, low-cost model ($0.10 per million input tokens and $0.50 per million output tokens). The coach and "How did today land?" use Claude Opus 5.5 ($4 and $20 per million). Rough costs per use:
 
 | Use | Roughly |
 |---|---|
-| Food text lookup | 1 to 2 cents |
-| Photo lookup | 2 to 3 cents |
+| Food text lookup | well under 1 cent (about a tenth of a cent) |
+| Photo lookup | well under 1 cent |
 | Coach question | 5 to 15 cents (it reads up to 12 weeks of logs each time) |
 | "How did today land?" | 5 to 15 cents (same data as the coach) |
 
-A few lookups a day plus a couple of coach questions a week comes to a few dollars a month. Cloudflare is free at this size. Usage is listed in the Claude Console under **Usage**.
+Lookups cost next to nothing; nearly all the spend is coach questions. A few lookups a day plus a couple of coach questions a week comes to a dollar or two a month. Cloudflare is free at this size. Usage is listed in the Claude Console under **Usage**.
 
 ## If something's wrong
 

@@ -9,6 +9,10 @@
  *   POST /v1/food-photo  { image: "data:image/jpeg;base64,…" } -> same shape
  *   POST /v1/ask         { question, history: [{q, a}], data } -> { answer, truncated }
  *
+ * Models: the food lookups use Claude Haiku 5.5 (fast and cheap, at low
+ * effort with a JSON schema). The coach and "How did today land?" (/v1/ask)
+ * use Claude Opus 5.5.
+ *
  * The coach (/v1/ask) is read-only by construction: it gets a snapshot of the
  * lifter's data and no tools, and the app never applies anything it says.
  *
@@ -20,9 +24,12 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 
-const MODEL = "claude-opus-5-5";
-// On a safety decline, the API re-runs the request on the model Anthropic
-// recommends for that category instead of returning the refusal.
+const FOOD_MODEL = "claude-haiku-5-5";
+const COACH_MODEL = "claude-opus-5-5";
+// Coach only: on a safety decline, the API re-runs the request on the model
+// Anthropic recommends for that category instead of returning the refusal.
+// Haiku 5.5 has no server-side fallback, so food calls don't send this; a
+// declined food lookup comes back as { error: "declined" }.
 const FALLBACK = { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
 
 const LIMITS = {
@@ -138,10 +145,9 @@ async function foodPhoto(client, body) {
 }
 
 async function foodCall(client, system, content) {
-  const res = await client.beta.messages.create({
-    model: MODEL,
-    max_tokens: 4000,
-    ...FALLBACK,
+  const res = await client.messages.create({
+    model: FOOD_MODEL,
+    max_tokens: 4000, // adaptive thinking counts toward this, so leave room
     output_config: { effort: "low", format: { type: "json_schema", schema: FOOD_SCHEMA } },
     system,
     messages: [{ role: "user", content }],
@@ -178,7 +184,7 @@ async function ask(client, body) {
   messages.push({ role: "user", content: `<iron_route_data>\n${data}\n</iron_route_data>\n\n${question}` });
 
   const res = await client.beta.messages.create({
-    model: MODEL,
+    model: COACH_MODEL,
     max_tokens: 8000,
     ...FALLBACK,
     output_config: { effort: "medium" },
