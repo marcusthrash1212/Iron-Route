@@ -1,0 +1,17 @@
+{
+  "name": "iron-route-ai",
+  "private": true,
+  "type": "module",
+  "description": "Iron Route AI server: a Cloudflare Worker that holds the Claude API key and serves food lookup, photo lookup and the coach.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.9.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.163.0"
+  }
+}

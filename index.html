@@ -401,15 +401,21 @@ const SEED_USUALS=[
  ['s29',"Fried chicken breast",360,35],['s30',"Chopped brisket sandwich",500,30],
  ['s31',"Turkey & cheese sub, cooler case",350,22],['s32',"Egg salad sandwich, cooler case",400,14],
  ['s33',"Frozen burrito, beef & bean",300,9],['s34',"Hot Pocket",290,10],['s35',"Instant ramen cup",290,6],
- ['s36',"Chocolate milk, 16 oz",340,16],['s37',"Energy drink, 16 oz",210,0],['s38',"Banana",105,1]
+ ['s36',"Chocolate milk, 16 oz",340,16],['s37',"Energy drink, 16 oz",210,0],['s38',"Banana",105,1],
+ ['s39',"Breakfast burrito, egg & sausage",350,14],['s40',"Breakfast pizza slice",330,13],
+ ['s41',"Fried chicken thigh",300,20],['s42',"Chicken wings, 6 pc, hot case",480,36],
+ ['s43',"Fried chicken sandwich, hot case",450,24],['s44',"Cheeseburger, wrapped, hot case",380,19],
+ ['s45',"Potato wedges, regular",300,4],['s46',"Ham & cheese sandwich, cooler case",330,18],
+ ['s47',"Egg bites, 2-pack, cooler case",180,13],['s48',"Almonds, 1 oz",165,6],
+ ['s49',"Sunflower seeds, 1 oz kernels",160,6],['s50',"Coffee, 20 oz, cream & sugar",150,2]
 ].map(([id,n,k,p])=>({id,n,k,p}));
 
 /* ================= state ================= */
 /* CUSTOM = saved foods (stored as ir:savedFoods). EXS = custom exercises (Phase 2). */
 /* XTRA = exercises added to one day's session only, keyed by date. */
 let P=null,PLAN=null,LOGS={},BODY=[],FUEL={},CUSTOM=[],SESS={},EXS=[],XTRA={},TPL=[],SETTINGS={},META={},XP=null,
-    tab='today',restT=null,restLeft=0,sessT=null,editDay=null,pickFor=null,
-    fq='',fres=null,fbusy=false,verdict=null,vbusy=false;
+    tab='today',restT=null,REST=null,sessT=null,editDay=null,pickFor=null,
+    fq='',verdict=null,vbusy=false;
 /* Dates are the phone's local calendar day (v2 used UTC, which flipped to
    "tomorrow" around 7pm Central, mid-way through evening sessions). */
 const keyOf=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -436,6 +442,7 @@ async function load(){
   SESS=await get('ir:sessions',{});EXS=await get('ir:exercises',[]);XTRA=await get('ir:extras',{});TPL=await get('ir:templates',[]);
   SETTINGS=await get('ir:settings',{});
   META=await get('ir:meta',{});
+  AI=await get('ir:ai',{url:'',code:''});
 }
 /* Brings stored data up to the current shape. Runs after every load and import. */
 async function migrate(){
@@ -454,6 +461,7 @@ async function boot(){
   if(!P)tab='intake';else if(!PLAN){PLAN=seedPlan(P.preset||'recomp');await set('ir:plan',PLAN);}
   if(P&&PLAN&&P.pendingPreset&&!openSessKey())await applyPreset(P.pendingPreset);
   render();tickSess();setInterval(tickSess,1000);
+  await restoreRest();
   askPersist();
 }
 /* An open session older than the resume window was abandoned (app closed and
@@ -481,12 +489,15 @@ function computeTargets(p){
 function blockInfo(){
   const wks=Math.max(0,Math.floor((new Date()-new Date(P.start+'T00:00:00'))/6048e5));
   const pos=wks%7;                       // 7-week cycle: 3 blocks of 2 + deload
-  if(pos===6)return{week:7,label:'Deload week',pct:-40,deload:true,
-    msg:'Cut every working weight by 40% and stop two reps short. This is what makes the next block possible.'};
-  const block=Math.floor(pos/2)+1, pct=[0,5,10][block-1];
-  return{week:pos+1,block,pct,deload:false,
+  /* The banner describes intent only. Load comes from double progression
+     (suggest()); the only automatic cut is the deload week's. */
+  if(pos===6)return{week:7,label:'Deload week',deload:true,
+    msg:'Deload. Go lighter and leave reps in the tank. This is what makes the next block possible. Each exercise shows its deload weight.'};
+  const block=Math.floor(pos/2)+1;
+  return{week:pos+1,block,deload:false,
     msg:block===1?'Baseline block. Find your working weights and log them honestly.'
-      :`Block ${block}. Add about ${pct}% to the weights you used in block 1.`};
+      :block===2?'Build block. Fill out your rep ranges; when you top them out, the weight goes up. Each exercise shows its target.'
+      :'Push block. Keep earning the next weight the same way before the deload. Each exercise shows its target.'};
 }
 
 /* ================= session timer ================= */
@@ -522,10 +533,14 @@ function tickSess(){
 
 /* ================= audio ================= */
 let AC=null;
+/* Phones only let audio start from a tap. Called when a rest starts (a tap),
+   so the ding can play when the timer ends. */
+function primeAudio(){
+  try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume();}catch(e){}
+}
 function ding(){
   try{
-    AC=AC||new(window.AudioContext||window.webkitAudioContext)();
-    if(AC.state==='suspended')AC.resume();
+    primeAudio();
     [0,.18,.36].forEach((t,i)=>{
       const o=AC.createOscillator(),g=AC.createGain();
       o.connect(g);g.connect(AC.destination);
@@ -547,7 +562,7 @@ function render(){
   document.getElementById('topsub').textContent=P?`${P.name||'Lifter'} · ${PRESETS[P.preset].label}`:'Set up your plan';
   document.getElementById('view').innerHTML=
     ({intake:vIntake,today:vToday,plan:vPlan,edit:vEdit,pick:vPick,newex:vNewEx,tpl:vTpl,body:vBody,fuel:vFuel,progress:vProgress}[tab])();
-  tickSess();
+  tickSess();syncWake();
 }
 function go(t){tab=t;render();window.scrollTo(0,0);}
 
@@ -735,6 +750,14 @@ async function importData(text){
 }
 
 /* ================= progression ================= */
+/* Flat 5 lb rule, applied only when a suggestion CHANGES the weight:
+   progression goes to the next multiple of 5 above the working weight;
+   missed-rep "lower" and deload round down; warm-up ramp sets round to the
+   nearest 5. Staying at a weight keeps it exactly as logged (137.5 stays
+   137.5). Anything the user typed (logged sets, imported data, a weight in
+   a saved workout's plan) is always shown as entered. */
+const down5=w=>Math.floor(w/5+1e-9)*5;
+const up5=w=>down5(w)+5;
 function historyFor(name,limit){
   const days=Object.keys(LOGS).filter(d=>LOGS[d][name]&&LOGS[d][name].some(s=>s.done)).sort().reverse();
   return days.slice(0,limit||5).map(d=>({d,sets:LOGS[d][name].filter(s=>s.done)}));
@@ -742,23 +765,20 @@ function historyFor(name,limit){
 function suggest(e){
   // Previous sessions only: today's ticked sets aren't "last time".
   const h=historyFor(e.n,2).filter(x=>x.d!==curKey()).slice(0,1);
-  if(!h.length)return{txt:e.w?`Planned: ${e.w} lb × ${e.r}. Adjust if it feels off, and log it.`:'First time — pick a weight you could do two more reps with, and log it.',cls:''};
+  if(!h.length)return{txt:+e.w>0?`Planned: ${e.w} lb × ${e.r}. Adjust if it feels off, and log it.`:'First time — pick a weight you could do two more reps with, and log it.',cls:''};
   /* A missed-rep adjustment last session is this session's starting point. */
   const a=(SESS[h[0].d]||{}).adj&&SESS[h[0].d].adj[e.n];
   if(a&&!blockInfo().deload)return{txt:a.choice==='lower'
-    ?`Start at ${a.w} lb × ${a.lo} — last time's adjusted weight.`
-    :`Start at ${a.w?a.w+' lb':'the same weight'}, aim for ${a.lo}–${a.hi} reps — last time's adjusted target.`,cls:''};
+    ?`Start at ${down5(a.w)} lb × ${a.lo} — last time's adjusted weight.`
+    :`Start at ${+a.w>0?a.w+' lb':'the same weight'}, aim for ${a.lo}–${a.hi} reps — last time's adjusted target.`,cls:''};
   const sets=h[0].sets.filter(s=>+s.w>0);
   if(!sets.length)return{txt:'No weight logged last time. Enter one today so the app can progress you.',cls:''};
   const top=sets.reduce((a,b)=>+b.w>+a.w?b:a);
   const b=blockInfo();
-  if(b.deload)return{txt:`Deload: use ${Math.round(+top.w*.6/5)*5} lb and stop two reps short.`,cls:'dl'};
+  if(b.deload)return{txt:`Deload: use ${Math.max(5,down5(+top.w*.6))} lb and stop two reps short.`,cls:'dl'};
   const allTop=sets.every(s=>+s.r>=(e.hi||99));
-  if(allTop){
-    const inc=(e.m&&(e.m.includes('quads')||e.m.includes('hams')||e.m.includes('glutes')))?10:5;
-    return{txt:`You hit the top of the range everywhere last time. Go to ${+top.w+inc} lb × ${e.lo}.`,cls:'up'};
-  }
-  return{txt:`Last: ${top.w} × ${top.r}. Same weight, add one rep per set.`,cls:''};
+  if(allTop)return{txt:`You hit the top of the range everywhere last time. Go to ${up5(+top.w)} lb × ${e.lo}.`,cls:'up'};
+  return{txt:`Stay at ${top.w} lb and add one rep per set (last time: ${top.r} reps).`,cls:''};
 }
 
 /* ================= today ================= */
@@ -780,7 +800,7 @@ function vToday(){
       <div class="idx">${j+1}</div>
       ${tpo?`<input class="tpin" value="${h(st.tp!==undefined?st.tp:(e.tempo||''))}" placeholder="none" autocapitalize="characters"
         aria-label="Tempo for set ${j+1}" oninput="IR.setTempo('${esc(e.n)}',${j},this)">`:''}
-      <input class="${st.done?'done':''}" inputmode="decimal" placeholder="${e.w?e.w+' lb':'lb'}" value="${st.w}" oninput="IR.setVal('${esc(e.n)}',${j},'w',this.value)">
+      <input class="${st.done?'done':''}" inputmode="decimal" placeholder="${+e.w>0?e.w+' lb':'lb'}" value="${st.w}" oninput="IR.setVal('${esc(e.n)}',${j},'w',this.value)">
       <input class="${st.done?'done':''}" inputmode="numeric" placeholder="reps" value="${st.r}" oninput="IR.setVal('${esc(e.n)}',${j},'r',this.value)">
       <button class="tick ${st.done?'on':''}" onclick="IR.toggle('${esc(e.n)}',${j},${e.rest||0})" aria-label="Complete set ${j+1}">✓</button>
     </div>`).join('');
@@ -909,7 +929,7 @@ async function setVal(name,i,f,val){
   const k=curKey(),row=setRows(k,name)[i];
   row[f]=val;row.t=Date.now();
   await set('ir:logs',LOGS);
-  if(await ensureSess()){const el=document.getElementById('sessbtns');if(el)el.innerHTML=sessBtns(curDow());tickSess();}
+  if(await ensureSess()){const el=document.getElementById('sessbtns');if(el)el.innerHTML=sessBtns(curDow());tickSess();syncWake();}
 }
 /* Per-set tempo: starts as the exercise's tempo; clearing it means no tempo for that set. */
 const tpOpen=new Set();
@@ -931,12 +951,10 @@ async function toggle(name,i,rest){
 
 /* ================= missed-rep adjustment (Phase 3) =================
    A completed set below the bottom of its rep range asks: lower the weight
-   (Epley estimate, rounded DOWN to the equipment's step) or keep the weight
+   (Epley estimate, rounded DOWN to a multiple of 5 lb) or keep the weight
    and aim for the reps achieved up to +2. The choice is stored on the session
    (SESS[k].adj[name]), applies to the rest of today's sets, and is next
    session's starting point. Readiness rules (rough = fewer sets) are separate. */
-const STEPS_DEFAULT={machine:10,cable:5,bar:45,plate:2.5};
-const steps=()=>Object.assign({},STEPS_DEFAULT,SETTINGS.steps||{});
 /* Equipment for built-ins is inferred; custom exercises carry their own. */
 function eqOf(x){
   if(x.eq)return x.eq;
@@ -948,18 +966,12 @@ function eqOf(x){
   if(/Cable|Pushdown|Face Pull|Straight-Arm/.test(x.n))return 'Cable';
   return 'Other';
 }
-/* Rounds DOWN to a weight the equipment can actually make. */
-function roundDown(w,eq){
-  const s=steps();
-  if(eq==='Barbell'){const pair=2*s.plate;return w<=s.bar?s.bar:s.bar+Math.floor((w-s.bar)/pair+1e-9)*pair;}
-  const step=eq==='Machine'?s.machine:eq==='Cable'?s.cable:5;
-  return Math.max(step,Math.floor(w/step+1e-9)*step);
-}
 /* Plates per side for a barbell weight, biggest first. */
+const BAR=45;
 function plateMath(w){
-  const s=steps();let side=(w-s.bar)/2;if(side<=0)return `just the ${s.bar} lb bar`;
-  const out=[];[45,35,25,10,5,2.5,1.25].filter(p=>p>=s.plate).forEach(p=>{while(side>=p-1e-9){out.push(p);side-=p;}});
-  return `${s.bar} bar + ${out.join(', ')} per side`;
+  let side=(w-BAR)/2;if(side<=0)return `just the ${BAR} lb bar`;
+  const out=[];[45,35,25,10,5,2.5].forEach(p=>{while(side>=p-1e-9){out.push(p);side-=p;}});
+  return `${BAR} bar + ${out.join(', ')} per side`;
 }
 const epley=(w,r)=>w*(1+r/30);
 function missPlan(e,row){
@@ -969,7 +981,8 @@ function missPlan(e,row){
   const miss=target-r,keep={w,lo:r,hi:r+2};
   let lower=null;
   if(w>0&&eq!=='Bodyweight'){
-    const nw=roundDown(epley(w,r)/(1+target/30),eq);
+    /* Barbell never goes below the empty bar. */
+    const nw=Math.max(eq==='Barbell'?BAR:5,down5(epley(w,r)/(1+target/30)));
     if(nw<w)lower={w:nw,lo:target,hi:adj?adj.hi:(+e.hi||target),plates:eq==='Barbell'?plateMath(nw):''};
   }
   return{eq,w,r,target,miss,lower,keep,def:lower&&miss>=3?'lower':'keep'};
@@ -988,8 +1001,8 @@ function vMissSheet(){
     <div class="eyebrow">${h(name)} · ${p.w?p.w+' lb × ':''}${p.r} of ${p.target}</div>
     <h3 style="font-size:17px;margin:6px 0 10px">Would you like to lower the weight for more reps, or lower the reps and keep the same weight?</h3>
     <div class="lockpick">
-      ${p.lower?opt('lower',`Lower the weight → ${p.lower.w} lb × ${p.target}`,`From your ${p.w} × ${p.r}, rounded down to what the ${p.eq.toLowerCase()} can load.${p.lower.plates?' Load: '+p.lower.plates+'.':''}`):''}
-      ${opt('keep',`Keep ${p.w?p.w+' lb':'it'} → aim for ${p.keep.lo}–${p.keep.hi} reps`,`Same weight, a target you can hit today.`)}
+      ${p.lower?opt('lower',`Lower the weight → ${p.lower.w} lb × ${p.target}`,`From your ${p.w} × ${p.r}, rounded down to the nearest 5 lb.${p.lower.plates?' Load: '+p.lower.plates+'.':''}`):''}
+      ${opt('keep',`Keep ${p.keep.w?p.keep.w+' lb':'it'} → aim for ${p.keep.lo}–${p.keep.hi} reps`,`Same weight, a target you can hit today.`)}
     </div>
     <p class="muted" style="font-size:12.5px;margin-top:10px">Applies to your remaining sets of this exercise today and becomes your starting point next time.</p>
     <button class="btn ghost" style="margin-top:10px" onclick="IR.missClose()">Not now</button></div>`;
@@ -1011,27 +1024,110 @@ async function missChoose(choice){
 function missClose(){missAsk=null;drawSheet();}
 /* Target line for an exercise adjusted today. */
 function adjText(a,name){
-  const pl=eqOf(findEx(name))==='Barbell'&&a.choice==='lower'?` (${plateMath(a.w)})`:'';
-  return a.choice==='lower'?`Adjusted today: ${a.w} lb × ${a.lo}${pl}. You got ${a.from.w} × ${a.from.r}.`
-    :`Adjusted today: ${a.w?a.w+' lb, ':''}aim for ${a.lo}–${a.hi} reps. You got ${a.from.r} of ${a.from.target}.`;
+  const w=a.choice==='lower'?down5(+a.w||0):a.w,pl=eqOf(findEx(name))==='Barbell'&&a.choice==='lower'?` (${plateMath(w)})`:'';
+  return a.choice==='lower'?`Adjusted today: ${w} lb × ${a.lo}${pl}. You got ${a.from.w} × ${a.from.r}.`
+    :`Adjusted today: ${w?w+' lb, ':''}aim for ${a.lo}–${a.hi} reps. You got ${a.from.r} of ${a.from.target}.`;
 }
-/* "Your gym's weight steps" setting (Plan tab). */
-async function setStep(f,v){
-  const n=+v;if(!(n>0))return render();
-  SETTINGS.steps=Object.assign({},SETTINGS.steps||{},{[f]:n});await set('ir:settings',SETTINGS);
+/* ================= rest timer (Phase 4) =================
+   The timer stores when the rest ENDS (REST.end, a timestamp) and redraws
+   from the clock, so it stays right after the app is backgrounded, the
+   screen sleeps or the page reloads (it's saved as ir:rest).
+   On screen at the end: ding + vibrate. Off screen: restAlert (below)
+   shows a notification. Known limit: a web app can't guarantee the alert
+   with the phone locked or the app fully closed; the Play Store build
+   swaps restAlert for native notifications without UI changes. */
+const REST_KEY='ir:rest';
+async function startRest(sec){
+  primeAudio();
+  REST={end:Date.now()+sec*1000};await set(REST_KEY,REST);
+  runRest();askAlerts();
+}
+function runRest(){
+  document.getElementById('timer').classList.add('on');
+  clearInterval(restT);restT=setInterval(tickRest,250);tickRest();
+  if(document.visibilityState==='hidden')restAlert.arm(REST.end);
+}
+function tickRest(){
+  if(!REST)return;
+  const left=REST.end-Date.now();
+  if(left<=0){
+    /* Ding only if we're on screen as it ends. Coming back to a rest that
+       ended while away (the notification already went) just clears it. */
+    const live=document.visibilityState==='visible'&&left>-2000;
+    endRest();if(live)ding();return;
+  }
+  drawT(Math.ceil(left/1000));
+}
+function drawT(sec){const m=Math.floor(sec/60),x=sec%60;
+  document.getElementById('tdisp').textContent=m+':'+String(x).padStart(2,'0');}
+async function addRest(n){
+  if(!REST)return;REST.end+=n*1000;await set(REST_KEY,REST);tickRest();
+}
+function endRest(){
+  clearInterval(restT);REST=null;set(REST_KEY,null);restAlert.disarm();
+  document.getElementById('timer').classList.remove('on');
+}
+function stopRest(){endRest();}
+/* After a reload: pick a running rest back up, or drop one that already ended. */
+async function restoreRest(){
+  const r=await get(REST_KEY,null);
+  if(r&&r.end>Date.now()){REST=r;runRest();}else if(r)await set(REST_KEY,null);
 }
 
-/* ================= rest timer ================= */
-function startRest(sec){
-  restLeft=sec;document.getElementById('timer').classList.add('on');drawT();
-  clearInterval(restT);
-  restT=setInterval(()=>{restLeft--;drawT();if(restLeft<=0){clearInterval(restT);
-    document.getElementById('timer').classList.remove('on');ding();}},1000);
+/* ---- off-screen alert layer ----
+   The UI only ever calls restAlert.permission(), .ask(), .arm(endTs) and
+   .disarm(). It's armed only while the app is off screen and disarmed when
+   it comes back, so on screen there's just the ding. Swap the
+   implementation, not the callers. */
+const webAlerts={
+  permission(){return 'Notification' in window?Notification.permission:'unsupported';},
+  async ask(){return 'Notification' in window?Notification.requestPermission():'unsupported';},
+  arm(end){swPost({type:'rest-arm',end});},
+  disarm(){swPost({type:'rest-disarm'});}
+};
+function swPost(msg){
+  if(!('serviceWorker' in navigator))return;
+  navigator.serviceWorker.ready.then(r=>r.active&&r.active.postMessage(msg)).catch(()=>{});
 }
-function drawT(){const m=Math.floor(Math.max(0,restLeft)/60),s=Math.max(0,restLeft)%60;
-  document.getElementById('tdisp').textContent=m+':'+String(s).padStart(2,'0');}
-function addRest(n){restLeft+=n;drawT();}
-function stopRest(){clearInterval(restT);document.getElementById('timer').classList.remove('on');}
+/* Play Store build (Capacitor Local Notifications). Picked automatically
+   when the plugin is present. Untested until the app is wrapped. */
+function capAlerts(LN){
+  const ID=7001;
+  return{
+    permission(){return 'unknown';},
+    async ask(){const r=await LN.requestPermissions();return r.display==='granted'?'granted':'denied';},
+    arm(end){LN.schedule({notifications:[{id:ID,title:'Rest is up',body:'Next set.',
+      schedule:{at:new Date(end),allowWhileIdle:true}}]}).catch(()=>{});},
+    disarm(){LN.cancel({notifications:[{id:ID}]}).catch(()=>{});}
+  };
+}
+const CAP_LN=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.LocalNotifications;
+const restAlert=CAP_LN?capAlerts(CAP_LN):webAlerts;
+/* Asked once, on the first timer start (a tap, which phones require). */
+async function askAlerts(){
+  if(META.alertsAsked)return;
+  const st=restAlert.permission();if(st==='granted'||st==='unsupported')return;
+  META.alertsAsked=true;await set('ir:meta',META);
+  const r=await restAlert.ask();
+  if(r!=='granted')toast("Notifications are off. The timer still dings while the app is on screen.");
+}
+
+/* ---- screen wake lock: held while a session is open ---- */
+let wake=null,wakeBusy=false;
+async function syncWake(){
+  const want=!!openSessKey()&&document.visibilityState==='visible';
+  if(!('wakeLock' in navigator)||wakeBusy)return;
+  if(want&&!wake){
+    wakeBusy=true;
+    try{wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null;});}catch(e){wake=null;}
+    wakeBusy=false;
+  }else if(!want&&wake){const w=wake;wake=null;w.release().catch(()=>{});}
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'){if(REST)restAlert.arm(REST.end);}
+  else{restAlert.disarm();tickRest();}
+  syncWake();
+});
 
 /* ================= plan ================= */
 function vPlan(){
@@ -1051,11 +1147,7 @@ function vPlan(){
     <div class="ready" style="margin-top:8px">${WARM_OPTS.map(o=>`<button class="${warmMode()===o[0]?'on':''}" onclick="IR.setWarm('${o[0]}')">${o[1]}</button>`).join('')}</div>
     <p class="muted" style="margin-top:8px;font-size:12.5px">Built from each day's muscles and shown above the first exercise. One tap skips it. Warm-up sets never count toward your weekly volume.</p>
   </div>
-  <div class="card"><div class="eyebrow">Your gym's weight steps</div>
-    <p class="muted" style="margin:4px 0 10px;font-size:12.5px">Used when a missed set suggests a lighter weight, so it's always one your equipment can load. Dumbbells go in 5 lb jumps.</p>
-    <div class="row2">${[['machine','Machine stack step'],['cable','Cable stack step'],['bar','Barbell weight'],['plate','Smallest plate']].map(([f,l])=>
-      `<div class="field"><label>${l} (lb)</label><input type="number" inputmode="decimal" value="${steps()[f]}" onchange="IR.setStep('${f}',this.value)"></div>`).join('')}</div>
-  </div>${vTplList()}`+[0,1,2,3,4,5,6].map(d=>{
+${vAiCard()}${vTplList()}`+[0,1,2,3,4,5,6].map(d=>{
     const p=PLAN[d];
     return `<div class="card" ${d===dow()?'style="border-color:var(--p-red);border-width:2px"':''}>
       <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1443,7 +1535,8 @@ const newId=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 function normUsuals(){
   let ch=false;
   CUSTOM.forEach(u=>{if(!u.id){u.id=newId('u');ch=true;}});
-  SEED_USUALS.forEach(s=>{if(!CUSTOM.some(u=>u.id===s.id)){CUSTOM.push(Object.assign({builtin:true},s));ch=true;}});
+  /* Skip a built-in when the user already saved a food by that name. */
+  SEED_USUALS.forEach(s=>{if(!CUSTOM.some(u=>u.id===s.id||u.n.toLowerCase()===s.n.toLowerCase())){CUSTOM.push(Object.assign({builtin:true},s));ch=true;}});
   return ch;
 }
 const findUsual=n=>CUSTOM.find(u=>u.n.toLowerCase()===String(n).trim().toLowerCase());
@@ -1562,7 +1655,8 @@ function vFuel(){
     <button class="btn ${verdict?'ghost':''}" onclick="IR.readDay()" ${f.items.length?'':'disabled'}>
       ${vbusy?'<span class="spin"></span> Reading your day':verdict?'Read it again':'Tell me'}</button>
     ${!f.items.length?'<p class="muted" style="margin-top:8px">Log something first.</p>':''}
-    ${verdict?`<div style="border-left:4px solid var(--p-red);background:#fff;padding:12px;margin-top:10px;font-size:15px;font-weight:600">${verdict}</div>`:''}
+    ${verdict?`<div style="border-left:4px solid var(--p-red);background:#fff;padding:12px;margin-top:10px;font-size:15px;font-weight:600">${h(verdict)}</div>
+      ${verdictSrc&&verdictSrc!=='ai'?`<div class="muted" style="margin-top:6px;font-size:12.5px"><span class="pill" style="background:var(--ink-soft)">Offline</span>Quick read from your numbers.${verdictSrc!=='offline'?' '+verdictSrc:''}</div>`:''}`:''}
   </div>
 
   <div class="card">
@@ -1570,18 +1664,10 @@ function vFuel(){
     <input id="f_q" value="${esc(fq)}" placeholder="mcdonalds hamburger" oninput="IR.fSearch(this.value)">
     ${hits.length?hits.map(x=>`<div class="usual"><div>${h(x.n)}<br><small>${x.k} kcal · ${x.p}g protein</small></div>
       <button class="add" onclick="IR.logFood('${esc(x.n)}',${x.k},${x.p})" aria-label="Log ${h(x.n)}">+</button></div>`).join('')
-      :fq?`<p class="muted" style="margin-top:10px">Not in the built-in list. Look it up:</p>`:''}
-    ${fq&&!hits.length?`<button class="btn blue" style="margin-top:8px" onclick="IR.aiLookup()">${fbusy?'<span class="spin"></span> Looking it up':'Look up "'+esc(fq)+'"'}</button>`:''}
-    ${fres?`<div style="border:1.5px solid var(--p-blue);background:#fff;padding:11px;margin-top:10px">
-      <div style="font-weight:700">${fres.n}</div>
-      <div class="row2" style="margin-top:8px">
-        <div><label>Calories</label><input id="r_k" type="number" value="${fres.k}"></div>
-        <div><label>Protein (g)</label><input id="r_p" type="number" value="${fres.p}"></div></div>
-      <p class="muted" style="font-size:12px;margin:8px 0">${fres.note||'Adjust if your portion was bigger or smaller.'}</p>
-      <div class="row2">
-        <button class="btn" onclick="IR.logResult(true)">Log &amp; save</button>
-        <button class="btn ghost" onclick="IR.logResult(false)">Log once</button></div>
-    </div>`:''}
+      :fq?`<p class="muted" style="margin-top:10px">Not on the list yet. ${aiState()==='ready'?'Look it up or enter it':'Enter it'} once and save it — it'll be in My usuals next time.</p>
+      ${aiState()==='ready'?`<button class="btn blue" style="margin-top:8px" onclick="IR.fLookup()" ${fbusy?'disabled':''}>${fbusy?'<span class="spin"></span> Looking it up':'Look up "'+h(fq)+'"'}</button>`:aiOffline()}
+      <button class="btn ghost" style="margin-top:8px" onclick="IR.fManual()">Enter "${h(fq)}" myself</button>`:''}
+    ${aiFoodErr&&fq?`<div class="err" role="alert">${aiFoodErr}</div>`:''}
   </div>
 
   <div class="card">
@@ -1589,7 +1675,11 @@ function vFuel(){
     <label for="f_img" class="btn ghost" style="display:block;text-align:center;color:var(--ink);font-size:13px;letter-spacing:.08em;margin:0">Take or choose a photo</label>
     <input type="file" accept="image/*" capture="environment" id="f_img" class="hide" onchange="IR.photoPick(this)">
     ${photo&&photo.err?`<div class="err" role="alert">${photo.err}</div>`:''}
-    <p class="muted" style="margin-top:8px">Photo lookup is coming. For now the photo goes on the entry and you type the numbers below. A shot of the label makes that easy.</p>
+    ${aiState()==='ready'
+      ?(photo&&photo.img?`<button class="btn blue" style="margin-top:10px" onclick="IR.photoLookup()" ${pbusy?'disabled':''}>${pbusy?'<span class="spin"></span> Reading the photo':'Read this photo'}</button>`
+        :`<p class="muted" style="margin-top:8px">Snap the food or its label, then tap Read this photo. The numbers land below for a check before you log.</p>`)
+      :`${aiOffline()}<p class="muted" style="margin-top:6px">The photo still goes on the entry; type the numbers below. A shot of the label makes that easy.</p>`}
+    ${aiFoodErr&&!fq?`<div class="err" role="alert">${aiFoodErr}</div>`:''}
   </div>
 
   <div class="card">
@@ -1598,6 +1688,7 @@ function vFuel(){
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
         <span class="muted">${photo.busy?'<span class="spin"></span> Reading photo':'Photo attached to this entry'}</span>
         <button class="btn ghost sm" onclick="IR.photoClear(true)">Remove photo</button></div>`:''}
+    ${aiFoodNote?`<div class="note" style="margin-top:8px">${h(aiFoodNote)}</div>`:''}
     <div class="field" style="margin-top:8px"><label>What is it</label><input id="c_n" placeholder="Deli chicken plate"></div>
     <div class="row2">
       <div class="field"><label>Calories</label><input id="c_k" type="number" inputmode="numeric" placeholder="480"></div>
@@ -1614,16 +1705,23 @@ function vFuel(){
         <button class="add" onclick="IR.delFood(${i})" aria-label="Remove">−</button></div></div>`;}).join('')}</div>`:''}`;
 }
 function fSearch(v){
-  fq=v;fres=null;
+  fq=v;
   const box=document.getElementById('f_q');const pos=box.selectionStart;
   render();
   const nb=document.getElementById('f_q');if(nb){nb.focus();nb.setSelectionRange(pos,pos);}
 }
 async function logFood(n,k,p){
-  const u=findUsual(n);if(u)return logUsual(u.id).then(()=>{fq='';fres=null;render();});
+  const u=findUsual(n);if(u)return logUsual(u.id).then(()=>{fq='';render();});
   const key=todayKey();FUEL[key]=FUEL[key]||{items:[]};
   FUEL[key].items.push({n,k:+k,p:+p});await set('ir:fuel',FUEL);
-  fq='';fres=null;render();
+  fq='';render();
+}
+/* A search miss goes to manual entry with the name filled in. Food lookup by
+   AI waits for the Phase 5 proxy. */
+function fManual(){
+  const n=fq;fq='';render();
+  const nm=document.getElementById('c_n'),kc=document.getElementById('c_k');
+  nm.value=n;nm.scrollIntoView({block:'center'});kc.focus();
 }
 async function delFood(i){const k=todayKey();FUEL[k].items.splice(i,1);await set('ir:fuel',FUEL);render();}
 async function newFood(save){
@@ -1635,11 +1733,11 @@ async function newFood(save){
   FUEL[k].items.push(photo&&photo.img?Object.assign({img:photo.img},item):item);
   await set('ir:fuel',FUEL);
   if(save)await addUsual(item);
-  photoClear();
+  aiFoodNote='';aiFoodErr='';photoClear();
 }
 
 /* ---- photo: attach to the entry + manual entry (AI lookup needs the Phase 5 proxy) ---- */
-let photo=null; // {prev: object URL shown at once, img: shrunk JPEG kept with the entry, busy, err}
+let photo=null; // {prev: object URL shown at once, img: shrunk JPEG kept with the entry, big: sharper copy for AI (not saved), busy, err}
 const draftIds=['c_n','c_k','c_p'];
 function renderKeep(){ // re-render without losing what's typed in the manual entry
   const v=draftIds.map(id=>{const e=document.getElementById(id);return e?e.value:'';});
@@ -1651,7 +1749,8 @@ function photoPick(input){
   if(photo&&photo.prev)URL.revokeObjectURL(photo.prev);
   if(!file){photo={err:'No photo came through. Tap the button and try again.'};return renderKeep();}
   if(file.type&&!/^image\//.test(file.type)){photo={err:`That file isn't a photo (${file.type}). Pick an image instead.`};return renderKeep();}
-  photo={prev:URL.createObjectURL(file),busy:true};renderKeep();
+  photo={prev:URL.createObjectURL(file),busy:true};aiFoodErr='';renderKeep();
+  const mine=photo;shrink(file,1280,.8).then(big=>{mine.big=big;}).catch(()=>{}); // sharper copy for reading labels, memory only
   const n=document.getElementById('c_n');if(n)n.scrollIntoView({block:'center'});
   shrink(file).then(img=>{
     photo.img=img;photo.busy=false;renderKeep();
@@ -1662,16 +1761,17 @@ function photoPick(input){
   });
 }
 /* Shrink to 480px JPEG so a photo is ~30 KB in storage and exports. */
-function shrink(file){
+function shrink(file,max,q){
+  max=max||480;q=q||.7;
   return new Promise((res,rej)=>{
     const url=URL.createObjectURL(file),im=new Image();
     im.onload=()=>{
       try{
         if(!im.naturalWidth)throw new Error('Empty image');
-        const s=Math.min(1,480/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
+        const s=Math.min(1,max/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
         c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);
         c.getContext('2d').drawImage(im,0,0,c.width,c.height);
-        URL.revokeObjectURL(url);res(c.toDataURL('image/jpeg',.7));
+        URL.revokeObjectURL(url);res(c.toDataURL('image/jpeg',q));
       }catch(e){URL.revokeObjectURL(url);rej(e);}
     };
     im.onerror=()=>{URL.revokeObjectURL(url);rej(new Error('Could not decode'));};
@@ -1679,64 +1779,179 @@ function shrink(file){
   });
 }
 function photoClear(keep){if(photo&&photo.prev)URL.revokeObjectURL(photo.prev);photo=null;keep?renderKeep():render();}
-async function logResult(save){
-  const k=+document.getElementById('r_k').value,p=+document.getElementById('r_p').value;
-  const item={n:fres.n,k,p};
-  const key=todayKey();FUEL[key]=FUEL[key]||{items:[]};FUEL[key].items.push(item);
-  await set('ir:fuel',FUEL);
-  if(save)await addUsual(item);
-  fq='';fres=null;render();
+/* ================= AI (Phase 5) =================
+   Every AI feature goes through your own Iron Route AI server: a Cloudflare
+   Worker that holds the Claude API key (worker/ in this repo). The app only
+   knows the server's address and an access code, stored as ir:ai. That's
+   deliberately left out of "Copy all my data", so a backup never carries it.
+   Not set up, no signal, or the server unreachable: each AI feature shows
+   "Offline" and the rest of the app works exactly as before. */
+let AI={url:'',code:''},aiDownUntil=0,aiTestMsg='',aiFoodNote='',aiFoodErr='',fbusy=false,pbusy=false;
+const aiReady=()=>!!(AI.url&&AI.code);
+function aiState(){
+  if(!aiReady())return 'setup';
+  if(!navigator.onLine||Date.now()<aiDownUntil)return 'offline';
+  return 'ready';
+}
+const AI_ERR={
+  access_code:"The access code doesn't match your AI server. Check it under Plan, AI connection.",
+  server_key:"Your AI server's Claude API key isn't working. Check ANTHROPIC_API_KEY in Cloudflare.",
+  not_configured:"Your AI server is missing its API key or access code. See the setup steps.",
+  origin:"Your AI server doesn't accept this app's address. Check ALLOWED_ORIGINS in Cloudflare.",
+  busy:"The AI is busy right now. Try again in a minute.",
+  declined:"The AI wouldn't answer that one. Try wording it differently.",
+  bad_input:"That was empty or too long."
+};
+const aiErrText=e=>AI_ERR[e]||"Couldn't get an answer. Try again.";
+function aiOffline(){
+  return `<div class="muted" style="margin-top:8px;font-size:13px"><span class="pill" style="background:var(--ink-soft)">Offline</span>${
+    aiState()==='setup'?'AI isn\'t connected. Set it up under Plan, AI connection.':'No connection to your AI server. Everything else works.'}</div>`;
+}
+/* One call to the AI server. Never throws: returns the data, {error}, or {offline}. */
+async function aiCall(path,body,opt){
+  opt=opt||{};
+  if(aiState()!=='ready')return {offline:true};
+  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),opt.timeout||60000);
+  try{
+    const r=await fetch(AI.url.replace(/\/+$/,'')+path,{method:body?'POST':'GET',signal:ctl.signal,
+      headers:Object.assign({Authorization:'Bearer '+AI.code},body?{'Content-Type':'application/json'}:{}),
+      body:body?JSON.stringify(body):undefined});
+    let d={};try{d=await r.json();}catch(e){}
+    return r.ok?d:{error:d.error||'http_'+r.status};
+  }catch(e){aiDownUntil=Date.now()+60000;return {offline:true};}  // no route, DNS, timeout: treat as offline for a minute
+  finally{clearTimeout(t);}
+}
+window.addEventListener('online',()=>{aiDownUntil=0;if(P)renderKeep();});
+window.addEventListener('offline',()=>{if(P)renderKeep();});
+
+/* Plan tab: where the server address and access code go. */
+function vAiCard(){
+  return `<div class="card"><div class="eyebrow">AI connection</div>
+    <p class="muted" style="margin:4px 0 10px;font-size:12.5px">Food lookup, photo lookup and the coach run through your own AI server. Without it they show Offline and everything else works. Setup steps are in worker/README.md in the app's code.</p>
+    <div class="field"><label>Server address</label><input id="ai_url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"
+      placeholder="https://iron-route-ai.yourname.workers.dev" value="${h(AI.url)}"></div>
+    <div class="field"><label>Access code</label><input id="ai_code" type="password" autocomplete="off" value="${h(AI.code)}"></div>
+    <div class="row2"><button class="btn" onclick="IR.aiSave()">Save &amp; test</button>
+      ${aiReady()?'<button class="btn ghost" onclick="IR.aiForget()">Disconnect</button>':'<span></span>'}</div>
+    ${aiTestMsg?`<p style="margin-top:10px;font-weight:700;font-size:14px" role="status">${aiTestMsg}</p>`:''}
+  </div>`;
+}
+async function aiSave(){
+  const url=document.getElementById('ai_url').value.trim().replace(/\/+$/,''),code=document.getElementById('ai_code').value.trim();
+  if(!/^https:\/\/[^\s/]+/.test(url)&&!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(url)){
+    aiTestMsg='The address should start with https://';return render();}
+  if(!code){aiTestMsg='Enter the access code you set in Cloudflare.';return render();}
+  AI={url,code};await set('ir:ai',AI);aiDownUntil=0;
+  aiTestMsg='<span class="spin"></span> Testing';render();
+  const r=await aiCall('/v1/health',null,{timeout:15000});
+  aiTestMsg=r.ok?'Connected. AI features are on.':r.offline?"Can't reach that address. Check it, and that you're online.":aiErrText(r.error);
+  render();
+}
+async function aiForget(){AI={url:'',code:''};await set('ir:ai',AI);aiTestMsg='Disconnected. AI features show Offline.';render();}
+
+/* ---- food lookups: fill "Enter it yourself" so the numbers get a look before logging ---- */
+function fillManual(r){
+  aiFoodErr='';aiFoodNote=r.portion?`AI estimate: ${r.portion} Check it against the label if you have one.`:'AI estimate. Check it against the label if you have one.';
+  render();
+  const set3=[['c_n',r.name],['c_k',r.calories],['c_p',r.protein]];
+  set3.forEach(([id,v])=>{const e=document.getElementById(id);if(e)e.value=v;});
+  const n=document.getElementById('c_n');if(n)n.scrollIntoView({block:'center'});
+}
+async function fLookup(){
+  if(fbusy||!fq.trim())return;fbusy=true;aiFoodErr='';renderKeep();
+  const r=await aiCall('/v1/food',{text:fq.trim()});fbusy=false;
+  if(r.offline)return renderKeep();
+  if(r.error){aiFoodErr=aiErrText(r.error);return renderKeep();}
+  if(!r.found){aiFoodErr=`Couldn't place "${fq.trim()}" as a food. Enter it yourself below.`;return renderKeep();}
+  fq='';fillManual(r);
+}
+async function photoLookup(){
+  if(pbusy||!photo||!photo.img)return;pbusy=true;aiFoodErr='';renderKeep();
+  const r=await aiCall('/v1/food-photo',{image:photo.big||photo.img},{timeout:90000});pbusy=false;
+  if(r.offline)return renderKeep();
+  if(r.error){aiFoodErr=aiErrText(r.error);return renderKeep();}
+  if(!r.found){aiFoodErr="Couldn't find a food or label in that photo. Enter it yourself below.";return renderKeep();}
+  fillManual(r);
 }
 
-/* ---- AI lookup ---- */
-async function callClaude(content,useSearch){
-  const body={model:"claude-sonnet-4-6",max_tokens:1000,messages:[{role:"user",content}]};
-  if(useSearch)body.tools=[{type:"web_search_20250305",name:"web_search"}];
-  const r=await fetch("https://api.anthropic.com/v1/messages",
-    {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  const d=await r.json();
-  return d.content.filter(x=>x.type==="text").map(x=>x.text).join("\n");
+/* ---- the coach: answers questions about your own logs and plan. Read-only:
+   it gets a snapshot and no tools, and nothing it says is applied. ---- */
+let coachQ='',coachBusy=false,coachLog=[],coachErr='';  // coachLog: [{q,a}] this visit only
+function coachData(){
+  const ago=n=>keyOf(new Date(Date.now()-n*864e5)),cut=ago(84),cut4=ago(28),cut7=ago(7);
+  const logs={};
+  Object.keys(LOGS).filter(d=>d>=cut).sort().forEach(d=>{
+    const day={};Object.entries(LOGS[d]).forEach(([n,rows])=>{const done=(rows||[]).filter(r=>r.done);
+      if(done.length)day[n]=done.map(r=>`${r.w||0}x${r.r||0}`);});
+    if(Object.keys(day).length)logs[d]=day;
+  });
+  const sessions={};
+  Object.keys(SESS).filter(d=>d>=cut).sort().forEach(d=>{const x=SESS[d];
+    sessions[d]={minutes:x.end?Math.round((x.end-x.start)/6e4):'open',readiness:x.ready||'not tapped'};
+    if(x.adj)sessions[d].missed_rep_choices=Object.fromEntries(Object.entries(x.adj).map(([n,a])=>
+      [n,a.choice==='lower'?`lowered to ${a.w} lb x ${a.lo}`:`kept ${a.w||''} lb, aim ${a.lo}-${a.hi}`]));
+  });
+  const fuel={};
+  Object.keys(FUEL).filter(d=>d>=cut4).sort().forEach(d=>{const it=FUEL[d].items||[];if(!it.length)return;
+    fuel[d]={calories:it.reduce((a,x)=>a+(+x.k||0),0),protein_g:it.reduce((a,x)=>a+(+x.p||0),0)};
+    if(d>=cut7)fuel[d].items=it.map(x=>`${x.n} (${x.k} kcal, ${x.p}g)`);
+  });
+  const b=blockInfo(),k=curKey(),d=curDow();
+  return {
+    today:k,weekday:dayName(d),
+    profile:{goal:PRESETS[P.preset].label,goal_detail:PRESETS[P.preset].blurb,targets:{calories:P.t.kcal,protein_g:P.t.prot},
+      injuries:P.inj||'none',started:P.start},
+    cycle:{week:b.week,block:b.block||null,deload:b.deload,note:b.msg},
+    plan:[0,1,2,3,4,5,6].map(i=>({day:dayName(i),title:PLAN[i].t,locked:!!PLAN[i].lock,
+      exercises:PLAN[i].ex.map(e=>({name:e.n,sets:e.s,reps:e.r,weight:e.w||undefined,tempo:e.tempo||undefined,superset:e.g||undefined}))})),
+    todays_suggestions:Object.fromEntries(sessEx(k,d).map(e=>[e.n,suggest(e).txt])),
+    body:BODY.filter(x=>x.d>=cut).map(x=>({date:x.d,weight_lb:x.wt,waist_in:x.wa})),
+    logs_last_12_weeks:logs,sessions,fuel_last_4_weeks:fuel
+  };
 }
-function parseJSON(t){
-  const c=t.replace(/```json|```/g,'').trim();
-  const s=c.indexOf('{'),e=c.lastIndexOf('}');
-  return JSON.parse(c.slice(s,e+1));
+function vCoach(){
+  const st=aiState(),ex=['Which lift is stalling?','What should I eat tonight to hit protein?','How did this week go?'];
+  return `<div class="card"><div class="eyebrow">Coach</div><h3 style="font-size:15px;margin:4px 0 8px">Ask about your training</h3>
+    ${coachLog.map(t=>`<div style="margin-bottom:10px"><div style="font-weight:700;font-size:14px">${h(t.q)}</div>
+      <div style="border-left:4px solid var(--p-blue);background:#fff;padding:10px 12px;margin-top:4px;font-size:14.5px;white-space:pre-wrap">${h(t.a)}</div></div>`).join('')}
+    ${st!=='ready'?aiOffline():`
+      <textarea id="coach_q" rows="2" maxlength="1000" placeholder="Why did my bench stall?" oninput="IR.coachType(this.value)">${h(coachQ)}</textarea>
+      ${coachLog.length?'':`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${ex.map(q=>
+        `<button class="btn ghost sm" style="padding:5px 9px;text-transform:none;letter-spacing:0" onclick="IR.coachAsk('${esc(q)}')">${q}</button>`).join('')}</div>`}
+      <button class="btn" style="margin-top:10px" onclick="IR.coachAsk()" ${coachBusy?'disabled':''}>${coachBusy?'<span class="spin"></span> Reading your logs':'Ask'}</button>
+      ${coachErr?`<div class="err" role="alert">${coachErr}</div>`:''}
+      <p class="muted" style="margin-top:8px;font-size:12px">It reads your last 12 weeks of logs, your plan and 4 weeks of food. It can't change anything.</p>`}
+  </div>`;
 }
-async function aiLookup(){
-  if(fbusy)return;fbusy=true;render();
-  try{
-    const t=await callClaude(
-      `Nutrition facts for one standard serving of: "${fq}". Respond with ONLY a JSON object, no prose, no markdown:
-{"n":"clean food name with portion","k":calories_as_number,"p":protein_grams_as_number,"note":"what portion this assumes, one short sentence"}`,true);
-    fres=parseJSON(t);
-  }catch(e){
-    fres={n:fq,k:0,p:0,note:"Lookup failed — enter the numbers yourself below."};
-  }
-  fbusy=false;render();
+function coachType(v){coachQ=v;}
+async function coachAsk(preset){
+  const q=(preset||coachQ).trim();if(!q||coachBusy)return;
+  coachBusy=true;coachErr='';render();
+  const r=await aiCall('/v1/ask',{question:q,history:coachLog.slice(-6),data:coachData()},{timeout:90000});
+  coachBusy=false;
+  if(r.offline){render();return;}
+  if(r.error){coachErr=aiErrText(r.error);render();return;}
+  coachLog.push({q,a:r.answer+(r.truncated?' …':'')});coachQ='';render();
 }
+
+let verdictSrc='';
 async function readDay(){
   if(vbusy)return;vbusy=true;verdict=null;render();
-  const k=todayKey(),f=FUEL[k]||{items:[]},log=LOGS[k]||{},s=SESS[k];
+  const k=todayKey(),f=FUEL[k]||{items:[]},log=LOGS[k]||{};
   const kTot=f.items.reduce((a,b)=>a+b.k,0),pTot=f.items.reduce((a,b)=>a+b.p,0);
   const sets=Object.values(log).reduce((a,r)=>a+r.filter(x=>x.done).length,0);
-  const vol=Object.values(log).reduce((a,r)=>a+r.filter(x=>x.done).reduce((q,x)=>q+(+x.w||0)*(+x.r||0),0),0);
-  const mins=s&&s.end?Math.round((s.end-s.start)/6e4):0;
-  const pr=PRESETS[P.preset];
-  try{
-    verdict=(await callClaude(
-`You are a blunt, experienced strength coach. Give ONE sentence — 30 words maximum — telling this lifter how today's eating and training actually interacted. No greeting, no preamble, no hedging, no advice list. Cite a real number from the data. Be direct about the trade-off but never shame him or call food "bad"; talk about what the numbers do to his goal.
-
-Goal: ${pr.label} — ${pr.blurb}
-Daily targets: ${P.t.kcal} calories, ${P.t.prot}g protein
-Ate today (${kTot} cal, ${pTot}g protein): ${f.items.map(i=>i.n).join('; ')||'nothing logged'}
-Trained today: ${PLAN[dow()].t}, ${sets} sets completed, ${fmt(vol)} lb total volume, ${mins} minutes${mins?'':' (session not finished)'}`,false)).trim();
-  }catch(e){
+  const r=await aiCall('/v1/ask',{data:coachData(),question:
+    `In ONE sentence, 30 words maximum, tell me how today's eating and training actually interacted. No greeting, no hedging, no advice list. Cite a real number from today's data. Be direct about the trade-off, but don't call food "bad": say what the numbers do to my goal.`});
+  if(r.answer){verdict=r.answer.trim();verdictSrc='ai';}
+  else{
+    /* Offline or no answer: a quick read from the numbers, labeled as such. */
     const over=kTot-P.t.kcal,short=P.t.prot-pTot;
     verdict = short>0
       ? `You're ${short}g of protein short — that ${sets}-set session has nothing to rebuild with.`
       : over>0
       ? `You're ${over} calories over target, so today's training holds your muscle but won't move your waist.`
       : `Protein hit and calories in range — that's a day that actually counts.`;
+    verdictSrc=r.offline?'offline':aiErrText(r.error);
   }
   vbusy=false;render();
 }
@@ -1749,7 +1964,7 @@ function vProgress(){
   const sess=Object.keys(SESS).filter(k=>SESS[k].end);
   const totalMin=sess.reduce((a,k)=>a+(SESS[k].end-SESS[k].start)/6e4,0);
   const last7=sess.filter(k=>new Date(k+'T12:00:00')>new Date(Date.now()-6048e5));
-  return `<div class="card">
+  return vCoach()+`<div class="card">
     <div class="eyebrow">Log weekly — morning, before food</div><h2>Weight and waist together</h2>
     <div class="row2" style="margin-top:12px">
       <div class="field"><label>Weight (lb)</label><input id="b_wt" type="number" inputmode="decimal" placeholder="${last.wt}"></div>
@@ -1820,8 +2035,8 @@ boot();
 return{go,saveIntake,importFile,importText,xpShare,xpDownload,xpCopy,xpText,xpClose,setVal,toggle,addRest,stopRest,startSess,endSess,setReady,
  editDayGo,setDay,moveDay,setEx,moveEx,delEx,groupEx,pickGo,addEx,backToEdit,switchPreset,
  xSearch,newExGo,saveNewEx,rmExtra,tpToggle,setTempo,setTempoPlan,setWarm,warmMark,presetConfirm,presetCancel,cancelPending,
- tplNew,tplOpen,tplDup,tplSet,tplDelete,tplSlot,missChoose,missClose,setStep,
- fSearch,logFood,delFood,newFood,logResult,uSearch,uMore,uDown,uUp,uHold,uTap,uSave,uCancel,uDelete,saveLogged,aiLookup,photoPick,photoClear,readDay,saveBody,exportAll};
+ tplNew,tplOpen,tplDup,tplSet,tplDelete,tplSlot,missChoose,missClose,
+ fSearch,fManual,fLookup,photoLookup,aiSave,aiForget,coachAsk,coachType,logFood,delFood,newFood,uSearch,uMore,uDown,uUp,uHold,uTap,uSave,uCancel,uDelete,saveLogged,photoPick,photoClear,readDay,saveBody,exportAll};
 })();
 if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 </script>

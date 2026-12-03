@@ -1,0 +1,9 @@
+# Iron Route AI server. Setup steps: README.md in this folder.
+name = "iron-route-ai"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# ALLOWED_ORIGINS is set in the Cloudflare dashboard, not here. This keeps
+# deploys from wiping it. Secrets (the API key and access code) are never
+# touched by a deploy.
+keep_vars = true
